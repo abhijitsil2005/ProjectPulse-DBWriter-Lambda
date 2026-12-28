@@ -32,5 +32,8 @@ GRANT SELECT ON projects TO pr_writer;
 GRANT SELECT, INSERT, UPDATE ON prs TO pr_writer;
 GRANT SELECT ON pr_statuses TO pr_writer;
 GRANT SELECT, INSERT ON pr_reviewers TO pr_writer;
+-- Jira work items a PR names in its title or branch: found, or created as a
+-- placeholder, then linked from prs.linked_work_item_id. No UPDATE or DELETE.
+GRANT SELECT, INSERT ON work_items TO pr_writer;
 -- The sync service's connections (created by the ProjectPulse app).
 GRANT SELECT, INSERT, UPDATE ON github_connections TO pr_writer;

@@ -33,7 +33,9 @@ async function handlePullRequestMessage(message, { transaction = withTransaction
     await setContext(client, { project_id: repo.projectId });
     const result = await writePullRequest(client, { repo, message });
     if (result.skipped) return { outcome: 'skipped', reason: result.skipped };
-    return { outcome: result.inserted ? 'inserted' : 'updated', rows: result.written.length };
+    const out = { outcome: result.inserted ? 'inserted' : 'updated', rows: result.written.length };
+    if (result.jira) out.jiraKey = result.jira.key;
+    return out;
   });
 }
 

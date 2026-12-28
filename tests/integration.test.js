@@ -100,6 +100,35 @@ run('processor against Postgres (as pr_writer, RLS on)', () => {
     expect(await q('SELECT count(*)::int AS n FROM prs')).toEqual([{ n: 1 }]);
   });
 
+  test('a PR naming an allowed Jira key gets a placeholder work item, and a second PR reuses it', async () => {
+    const [r2] = await q("INSERT INTO repos (project_id, external_id, full_name, installation_id, jira_project_keys) VALUES ($1, '777', 'acme/api', 77, '{PAY}') RETURNING id", [ids.p1]);
+    // Another project's work item with the same key must never be used.
+    await q("INSERT INTO work_items (project_id, item_type, external_key, title) VALUES ($1, 'Task', 'PAY-5', 'theirs')", [ids.p2]);
+    const api = { id: 777, fullName: 'acme/api' };
+    const first = prMsg({ repository: api, pullRequest: { id: 9101, number: 5, title: 'PAY-5 fix totals', updatedAt: '2026-12-10T00:00:00Z' } });
+    const second = prMsg({ repository: api, pullRequest: { id: 9102, number: 6, title: 'Rounding', headRef: 'feature/PAY-5-rounding', updatedAt: '2026-12-10T00:00:00Z' } });
+    const out = await handler({ Records: [{ messageId: 'j1', body: first }, { messageId: 'j2', body: second }] });
+    expect(out.batchItemFailures).toEqual([]);
+    const items = await q('SELECT id, item_type, external_key, title, source FROM work_items WHERE project_id = $1', [ids.p1]);
+    expect(items).toEqual([expect.objectContaining({ item_type: 'Task', external_key: 'PAY-5', title: 'PAY-5 fix totals', source: 'sync' })]);
+    const links = await q('SELECT pr_number, linked_work_item_id FROM prs WHERE repo_id = $1 ORDER BY pr_number', [r2.id]);
+    expect(links).toEqual([{ pr_number: 5, linked_work_item_id: items[0].id }, { pr_number: 6, linked_work_item_id: items[0].id }]);
+    ids.r2 = r2.id;
+    ids.wi = items[0].id;
+  });
+
+  test('a link set in ProjectPulse is never replaced, and a repo without Jira keys links nothing', async () => {
+    const [mine] = await q("INSERT INTO work_items (project_id, item_type, external_key, title) VALUES ($1, 'Bug', 'PAY-9', 'chosen by hand') RETURNING id", [ids.p1]);
+    await q('UPDATE prs SET linked_work_item_id = $1 WHERE repo_id = $2 AND pr_number = 5', [mine.id, ids.r2]);
+    await handler({ Records: [{ messageId: 'j3', body: prMsg({ repository: { id: 777, fullName: 'acme/api' }, pullRequest: { id: 9101, number: 5, title: 'PAY-5 fix totals again', updatedAt: '2026-12-11T00:00:00Z' } }) }] });
+    expect((await q('SELECT linked_work_item_id FROM prs WHERE repo_id = $1 AND pr_number = 5', [ids.r2]))[0].linked_work_item_id).toBe(mine.id);
+
+    await q("UPDATE repos SET jira_project_keys = '{}' WHERE id = $1", [ids.r2]);
+    await handler({ Records: [{ messageId: 'j4', body: prMsg({ repository: { id: 777, fullName: 'acme/api' }, pullRequest: { id: 9103, number: 7, title: 'PAY-77 new thing', updatedAt: '2026-12-11T00:00:00Z' } }) }] });
+    expect((await q('SELECT linked_work_item_id FROM prs WHERE repo_id = $1 AND pr_number = 7', [ids.r2]))[0].linked_work_item_id).toBeNull();
+    expect(await q("SELECT count(*)::int AS n FROM work_items WHERE external_key = 'PAY-77'")).toEqual([{ n: 0 }]);
+  });
+
   test('uninstall detaches the repo and later events are ignored', async () => {
     await admin.query("INSERT INTO github_connections (project_id, github_owner, github_repo) VALUES ($1, 'acme', 'web')", [ids.p1]);
     const body = JSON.stringify({ version: 1, type: 'installation', source: 'webhook', installationId: 77, action: 'deleted' });
@@ -108,6 +137,6 @@ run('processor against Postgres (as pr_writer, RLS on)', () => {
     expect((await q('SELECT removed_at IS NOT NULL AS gone FROM github_installations WHERE installation_id = 77'))[0].gone).toBe(true);
     expect((await q("SELECT is_active FROM github_connections WHERE github_repo = 'web'"))[0].is_active).toBe(false);
     await handler({ Records: [{ messageId: 'h', body: prMsg({ pullRequest: { title: 'after uninstall', updatedAt: '2026-12-09T00:00:00Z' } }) }] });
-    expect((await q('SELECT title FROM prs WHERE project_id = $1', [ids.p1]))[0].title).toBe('Merged login');
+    expect((await q('SELECT title FROM prs WHERE repo_id = $1', [ids.r1]))[0].title).toBe('Merged login');
   });
 });

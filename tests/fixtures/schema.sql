@@ -34,8 +34,26 @@ CREATE TABLE repos (
   full_name TEXT NOT NULL,
   sync_enabled BOOLEAN NOT NULL DEFAULT true,
   installation_id BIGINT REFERENCES github_installations(installation_id),
+  jira_project_keys TEXT[] NOT NULL DEFAULT '{}',
+  jira_key_pattern TEXT,
   UNIQUE (provider, external_id)
 );
+
+CREATE TABLE work_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id UUID NOT NULL REFERENCES projects(id),
+  item_type TEXT NOT NULL CHECK (item_type IN ('User Story', 'Task', 'Bug')),
+  external_key TEXT NOT NULL,
+  title TEXT,
+  status TEXT,
+  parent_id UUID REFERENCES work_items(id),
+  source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'sync')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX work_items_project_id_external_key_active_key
+  ON work_items (project_id, external_key) WHERE deleted_at IS NULL;
 
 CREATE TABLE prs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -54,7 +72,8 @@ CREATE TABLE prs (
   is_draft BOOLEAN NOT NULL DEFAULT false, is_merged BOOLEAN NOT NULL DEFAULT false,
   closed_date DATE, source_branch VARCHAR(255), target_branch VARCHAR(255), github_url TEXT,
   commit_sha VARCHAR(64), labels JSONB NOT NULL DEFAULT '[]', activity_types JSONB NOT NULL DEFAULT '[]',
-  github_updated_at TIMESTAMPTZ, github_synced_at TIMESTAMPTZ
+  github_updated_at TIMESTAMPTZ, github_synced_at TIMESTAMPTZ,
+  linked_work_item_id UUID REFERENCES work_items(id)
 );
 
 CREATE TABLE pr_statuses (
@@ -88,6 +107,10 @@ ALTER TABLE prs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pr_statuses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pr_reviewers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE repos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE work_items ENABLE ROW LEVEL SECURITY;
+CREATE POLICY rls_work_items ON work_items
+  USING (project_id = current_project_id() AND deleted_at IS NULL)
+  WITH CHECK (project_id = current_project_id());
 CREATE POLICY rls_prs ON prs USING (project_id = current_project_id());
 CREATE POLICY rls_pr_statuses ON pr_statuses USING (project_id = current_project_id());
 CREATE POLICY rls_pr_reviewers ON pr_reviewers USING (project_id = current_project_id());
@@ -107,3 +130,4 @@ GRANT SELECT, INSERT, UPDATE ON prs TO pr_writer;
 GRANT SELECT ON pr_statuses TO pr_writer;
 GRANT SELECT, INSERT ON pr_reviewers TO pr_writer;
 GRANT SELECT, INSERT, UPDATE ON github_connections TO pr_writer;
+GRANT SELECT, INSERT ON work_items TO pr_writer;

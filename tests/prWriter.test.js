@@ -22,7 +22,7 @@ function client({ existing = [], repoCount = 1, stale = false, status = 'Open', 
 test('a new pull request is inserted with its repo, module and connection, and its reviewers', async () => {
   const c = client();
   const out = await writePullRequest(c, { repo, message: parseMessage(prMessage()) });
-  expect(out).toEqual({ written: ['pr-new'], skipped: null, inserted: true });
+  expect(out).toEqual({ written: ['pr-new'], skipped: null, inserted: true, jira: null });
 
   expect(c.calls[0].sql).toMatch(/pg_advisory_xact_lock/);
   expect(c.calls[0].values).toEqual(['pr:repo-1:42']);
@@ -51,7 +51,7 @@ test('an existing row is updated only if its stored update time is not newer', a
 test('a stale event writes nothing, reviewers included', async () => {
   const c = client({ existing: [{ id: 'pr-1' }], stale: true });
   const out = await writePullRequest(c, { repo, message: parseMessage(prMessage()) });
-  expect(out).toEqual({ written: [], skipped: 'stale', inserted: false });
+  expect(out).toEqual({ written: [], skipped: 'stale', inserted: false, jira: null });
   expect(c.calls.some(x => x.sql.startsWith('INSERT'))).toBe(false);
 });
 

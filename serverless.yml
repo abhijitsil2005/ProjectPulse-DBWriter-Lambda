@@ -1,0 +1,185 @@
+# Agiteq ProjectPulse GitHub sync processor, with the two queues it reads.
+#
+# Deploy (yours): `npx serverless deploy --stage live` from a shell with AWS
+# credentials and these set:
+#   DB_HOST, DB_NAME            the ProjectPulse database
+#   DB_RESOURCE_ID              projectpulse-db's resource id (db-XXXX), for IAM sign-in
+#   VPC_SUBNET_ID_1, _2         two private subnets in the database's VPC
+#   VPC_SECURITY_GROUP_ID       a new security group for this Lambda; allow it
+#                               into the database's security group on 5432
+#   ALARM_EMAIL                 optional, where alarm emails go
+#
+# The processor has no internet route and needs none: it reads SQS through
+# the Lambda service, signs in to the database with IAM, and calls nothing
+# else.
+service: projectpulse-github-processor
+
+frameworkVersion: '3'
+
+provider:
+  name: aws
+  runtime: nodejs20.x
+  region: ${opt:region, 'us-east-1'}
+  stage: ${opt:stage, 'dev'}
+  memorySize: 256
+  timeout: 30
+  logRetentionInDays: 30
+  environment:
+    DB_HOST: ${env:DB_HOST}
+    DB_PORT: ${env:DB_PORT, '5432'}
+    DB_NAME: ${env:DB_NAME, 'projectpulse'}
+    DB_USER: pr_writer
+    DB_IAM_AUTH: 'true'
+    DB_POOL_MAX: '2'
+    LOG_LEVEL: ${env:LOG_LEVEL, 'info'}
+  vpc:
+    subnetIds:
+      - ${env:VPC_SUBNET_ID_1}
+      - ${env:VPC_SUBNET_ID_2}
+    securityGroupIds:
+      - ${env:VPC_SECURITY_GROUP_ID}
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action: rds-db:connect
+          Resource: arn:aws:rds-db:${aws:region}:${aws:accountId}:dbuser:${env:DB_RESOURCE_ID}/pr_writer
+
+functions:
+  processor:
+    handler: src/handler.handler
+    events:
+      # Live events: webhooks. Concurrency caps database connections at
+      # 5 x DB_POOL_MAX; raise it as the database grows.
+      - sqs:
+          arn: !GetAtt LiveQueue.Arn
+          batchSize: 10
+          maximumBatchingWindow: 2
+          functionResponseType: ReportBatchItemFailures
+          maximumConcurrency: 5
+      # Catch-up and backfills: lower concurrency, so a big backfill never
+      # slows live events.
+      - sqs:
+          arn: !GetAtt BackfillQueue.Arn
+          batchSize: 10
+          maximumBatchingWindow: 5
+          functionResponseType: ReportBatchItemFailures
+          maximumConcurrency: 2
+
+resources:
+  Conditions:
+    HasAlarmEmail: !Not [!Equals ['${env:ALARM_EMAIL, ''}', '']]
+
+  Resources:
+    LiveDeadLetterQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: projectpulse-github-events-dlq-${sls:stage}
+        MessageRetentionPeriod: 1209600 # 14 days
+        SqsManagedSseEnabled: true
+
+    LiveQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: projectpulse-github-events-${sls:stage}
+        VisibilityTimeout: 180 # 6 x the processor's timeout
+        MessageRetentionPeriod: 345600 # 4 days
+        SqsManagedSseEnabled: true
+        RedrivePolicy:
+          deadLetterTargetArn: !GetAtt LiveDeadLetterQueue.Arn
+          maxReceiveCount: 5
+
+    BackfillDeadLetterQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: projectpulse-github-backfill-dlq-${sls:stage}
+        MessageRetentionPeriod: 1209600
+        SqsManagedSseEnabled: true
+
+    BackfillQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: projectpulse-github-backfill-${sls:stage}
+        VisibilityTimeout: 180
+        MessageRetentionPeriod: 345600
+        SqsManagedSseEnabled: true
+        RedrivePolicy:
+          deadLetterTargetArn: !GetAtt BackfillDeadLetterQueue.Arn
+          maxReceiveCount: 5
+
+    AlarmTopic:
+      Type: AWS::SNS::Topic
+      Condition: HasAlarmEmail
+      Properties:
+        Subscription:
+          - Protocol: email
+            Endpoint: ${env:ALARM_EMAIL, ''}
+
+    LiveDeadLetterAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmDescription: A GitHub event failed 5 times and is waiting in the dead-letter queue
+        Namespace: AWS/SQS
+        MetricName: ApproximateNumberOfMessagesVisible
+        Dimensions:
+          - Name: QueueName
+            Value: !GetAtt LiveDeadLetterQueue.QueueName
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 0
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+    BackfillDeadLetterAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmDescription: A backfill or catch-up message failed 5 times and is waiting in the dead-letter queue
+        Namespace: AWS/SQS
+        MetricName: ApproximateNumberOfMessagesVisible
+        Dimensions:
+          - Name: QueueName
+            Value: !GetAtt BackfillDeadLetterQueue.QueueName
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 0
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+    LiveQueueAgeAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmDescription: GitHub events are waiting more than 15 minutes to be written
+        Namespace: AWS/SQS
+        MetricName: ApproximateAgeOfOldestMessage
+        Dimensions:
+          - Name: QueueName
+            Value: !GetAtt LiveQueue.QueueName
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 900
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+  Outputs:
+    LiveQueueUrl:
+      Value: !Ref LiveQueue
+      Export:
+        Name: projectpulse-github-events-url-${sls:stage}
+    LiveQueueArn:
+      Value: !GetAtt LiveQueue.Arn
+      Export:
+        Name: projectpulse-github-events-arn-${sls:stage}
+    BackfillQueueUrl:
+      Value: !Ref BackfillQueue
+      Export:
+        Name: projectpulse-github-backfill-url-${sls:stage}
+    BackfillQueueArn:
+      Value: !GetAtt BackfillQueue.Arn
+      Export:
+        Name: projectpulse-github-backfill-arn-${sls:stage}

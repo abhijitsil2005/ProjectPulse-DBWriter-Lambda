@@ -13,6 +13,10 @@
 //   (type, sprints, release, work item, module once set) is never touched.
 // - A transaction-scoped advisory lock per repo + number stops two
 //   processors from inserting the same new pull request twice.
+// - A PR with no work item yet is linked to the Jira key it names, when the
+//   repo has Jira project keys set (see src/workItemLinker.js).
+
+const { linkJiraWorkItem } = require('./workItemLinker');
 
 const STATUS_SQL = `
   SELECT name FROM pr_statuses
@@ -156,7 +160,8 @@ async function findConnectionId(client, projectId, fullName) {
  * tenant.findRepo). `client` must already be inside a transaction with the
  * company's and the project's row-level security context set.
  *
- * Returns { written: [prIds], skipped: 'stale' | null, inserted: boolean }.
+ * Returns { written: [prIds], skipped: 'stale' | null, inserted: boolean,
+ * jira: { workItemId, key, linked } | null }.
  */
 async function writePullRequest(client, { repo, message }) {
   const pr = message.pullRequest;
@@ -180,7 +185,7 @@ async function writePullRequest(client, { repo, message }) {
       const res = await client.query(UPDATE_SQL, [row.id, ...values]);
       written.push(...res.rows.map(r => r.id));
     }
-    if (!written.length) return { written, skipped: 'stale', inserted };
+    if (!written.length) return { written, skipped: 'stale', inserted, jira: null };
   } else {
     const res = await client.query(INSERT_SQL, [projectId, pr.number, ...values]);
     written = res.rows.map(r => r.id);
@@ -194,7 +199,8 @@ async function writePullRequest(client, { repo, message }) {
       await client.query(REVIEWER_SQL, [projectId, prId, name]);
     }
   }
-  return { written, skipped: null, inserted };
+  const jira = await linkJiraWorkItem(client, { repo, pr, prIds: written });
+  return { written, skipped: null, inserted, jira };
 }
 
 module.exports = { writePullRequest, statusCandidate, buildValues };

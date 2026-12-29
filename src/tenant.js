@@ -17,7 +17,8 @@ const INSTALLATION_SQL = `
 // Runs with app.company_id set, so the repos row-level security policy
 // limits it to that company's projects.
 const REPO_SQL = `
-  SELECT r.id, r.project_id, r.module_id, r.full_name, r.sync_enabled
+  SELECT r.id, r.project_id, r.module_id, r.full_name, r.sync_enabled,
+         r.jira_project_keys, r.jira_key_pattern
   FROM repos r
   WHERE r.provider = 'github'
     AND r.installation_id = $1
@@ -47,7 +48,14 @@ async function findRepo(client, installationId, githubRepoId) {
   if (!row) return { repo: null, reason: 'repo_not_connected' };
   if (row.sync_enabled === false) return { repo: null, reason: 'repo_sync_off' };
   return {
-    repo: { id: row.id, projectId: row.project_id, moduleId: row.module_id, fullName: row.full_name },
+    repo: {
+      id: row.id,
+      projectId: row.project_id,
+      moduleId: row.module_id,
+      fullName: row.full_name,
+      jiraProjectKeys: row.jira_project_keys || [],
+      jiraKeyPattern: row.jira_key_pattern || null,
+    },
     reason: null,
   };
 }

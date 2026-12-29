@@ -26,6 +26,11 @@ sweep Lambda (hourly, new repos) ──▶ backfill queue ┘
     and a module someone set stay as they are
   - requested reviewers and reviewers are added, never removed
   - an approving review sets the approved date if it's empty
+- **Links the PR to its Jira work item**, for repos with Jira project keys
+  set: the first allowed key in the title, branch or description (the same
+  rule as the ProjectPulse app). It uses the project's work item for that
+  key, or creates a placeholder Task named after the PR. A PR that already
+  has a work item keeps it.
 - **Installation events**: uninstall, suspend, unsuspend and repos added or
   removed on GitHub, with the same rules as the ProjectPulse app's webhook.
 
@@ -39,7 +44,8 @@ The messages are described in [docs/message-contract.md](docs/message-contract.m
 
 1. Turn on IAM database authentication for `projectpulse-db`.
 2. Run [db/processor-role.sql](db/processor-role.sql) as the RDS admin user.
-   It creates `pr_writer` with only the grants the processor needs.
+   It creates `pr_writer` with only the grants the processor needs. It is
+   safe to re-run, and needs re-running after an update that adds a grant.
 3. Make a security group for the processor and allow it into the
    database's security group on port 5432.
 4. Pick two private subnets in the database's VPC.

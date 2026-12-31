@@ -68,7 +68,7 @@ functions:
 
 resources:
   Conditions:
-    HasAlarmEmail: !Not [!Equals ['${env:ALARM_EMAIL, ''}', '']]
+    HasAlarmEmail: !Not [!Equals ["${env:ALARM_EMAIL, ''}", ""]]
 
   Resources:
     LiveDeadLetterQueue:

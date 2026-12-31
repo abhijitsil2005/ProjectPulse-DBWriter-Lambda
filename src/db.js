@@ -46,7 +46,9 @@ function getPool() {
     ssl: useIam ? sslOption() || { rejectUnauthorized: false } : sslOption(),
     max: Number(process.env.DB_POOL_MAX || 2),
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
+    // The first IAM sign-in after a quiet spell can take several seconds
+    // while RDS checks the token, so allow 15 s before giving up.
+    connectionTimeoutMillis: Number(process.env.DB_CONNECT_TIMEOUT_MS || 15_000),
     statement_timeout: 10_000,
   });
   return pool;

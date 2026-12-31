@@ -9,6 +9,7 @@
 
 const CONTRACT_VERSION = 1;
 const TYPES = new Set(['pull_request', 'installation', 'installation_repositories']);
+const JIRA_TYPES = new Set(['jira_issue', 'jira_link', 'jira_uninstall']);
 const SOURCES = new Set(['webhook', 'sweep', 'backfill']);
 const INSTALLATION_ACTIONS = new Set(['created', 'deleted', 'suspend', 'unsuspend', 'new_permissions_accepted']);
 const PR_STATES = new Set(['open', 'closed']);
@@ -35,6 +36,8 @@ class InvalidMessageError extends Error {
 function fail(reason) {
   throw new InvalidMessageError(reason);
 }
+
+const { parseJira } = require('./jiraContract')(fail);
 
 function positiveInt(value, name) {
   if (!Number.isSafeInteger(value) || value <= 0) fail(`${name} must be a positive integer`);
@@ -151,8 +154,16 @@ function parseMessage(body) {
   }
   if (!raw || typeof raw !== 'object') fail('body must be an object');
   if (raw.version !== CONTRACT_VERSION) fail(`version must be ${CONTRACT_VERSION}`);
-  if (!TYPES.has(raw.type)) fail('type is not one this processor handles');
+  if (!TYPES.has(raw.type) && !JIRA_TYPES.has(raw.type)) fail('type is not one this processor handles');
   if (!SOURCES.has(raw.source)) fail('source must be webhook, sweep or backfill');
+
+  if (JIRA_TYPES.has(raw.type)) {
+    return parseJira(raw, {
+      version: raw.version,
+      source: raw.source,
+      deliveryId: optionalString(raw.deliveryId, 'deliveryId', 100),
+    });
+  }
 
   const base = {
     version: raw.version,
@@ -181,4 +192,4 @@ function parseMessage(body) {
   };
 }
 
-module.exports = { parseMessage, InvalidMessageError, CONTRACT_VERSION };
+module.exports = { parseMessage, InvalidMessageError, CONTRACT_VERSION, JIRA_TYPES };

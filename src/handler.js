@@ -1,4 +1,4 @@
-// Agiteq ProjectPulse GitHub sync processor.
+// Agiteq ProjectPulse GitHub and Jira sync processor.
 //
 // Triggered by SQS (the live queue and the backfill queue). Each record is
 // one message in the format src/contract.js checks. The processor is the
@@ -13,6 +13,8 @@ const { withTransaction, setContext } = require('./db');
 const { findInstallation, findRepo } = require('./tenant');
 const { writePullRequest } = require('./prWriter');
 const { handleInstallationMessage } = require('./installations');
+const { handleJiraMessage } = require('./jira');
+const { JIRA_TYPES } = require('./contract');
 const logger = require('./logger');
 
 async function handlePullRequestMessage(message, { transaction = withTransaction } = {}) {
@@ -48,9 +50,10 @@ async function processRecord(record, deps = {}) {
     deliveryId: message.deliveryId,
     installationId: message.installationId,
   };
-  const result = message.type === 'pull_request'
-    ? await handlePullRequestMessage(message, deps)
-    : await handleInstallationMessage(message, deps);
+  let result;
+  if (message.type === 'pull_request') result = await handlePullRequestMessage(message, deps);
+  else if (JIRA_TYPES.has(message.type)) result = await handleJiraMessage(message, deps);
+  else result = await handleInstallationMessage(message, deps);
   logger.info('message_processed', { ...meta, ...result });
   return result;
 }

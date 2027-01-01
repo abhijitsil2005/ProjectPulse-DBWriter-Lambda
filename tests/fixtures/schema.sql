@@ -50,8 +50,15 @@ CREATE TABLE work_items (
   source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'sync')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  deleted_at TIMESTAMPTZ
+  deleted_at TIMESTAMPTZ,
+  deleted_by TEXT,
+  -- Jira sync (ProjectPulse db/add-jira-sync.sql)
+  external_id TEXT,
+  status_category TEXT,
+  external_updated_at TIMESTAMPTZ
 );
+CREATE UNIQUE INDEX uq_work_items_project_external_id
+  ON work_items (project_id, external_id) WHERE external_id IS NOT NULL AND deleted_at IS NULL;
 CREATE UNIQUE INDEX work_items_project_id_external_key_active_key
   ON work_items (project_id, external_key) WHERE deleted_at IS NULL;
 
@@ -103,6 +110,34 @@ CREATE TABLE github_connections (
   UNIQUE (project_id, github_owner, github_repo)
 );
 
+CREATE TABLE jira_connections (
+  installation_id TEXT PRIMARY KEY,
+  company_id UUID NOT NULL REFERENCES companies(id),
+  cloud_id TEXT NOT NULL,
+  site_url TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  removed_at TIMESTAMPTZ
+);
+CREATE TABLE jira_link_codes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id UUID NOT NULL REFERENCES companies(id),
+  code_hash TEXT NOT NULL UNIQUE,
+  created_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ,
+  used_by_installation TEXT
+);
+CREATE TABLE jira_project_links (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id UUID NOT NULL REFERENCES companies(id),
+  installation_id TEXT NOT NULL REFERENCES jira_connections(installation_id),
+  jira_project_key TEXT NOT NULL,
+  project_id UUID NOT NULL REFERENCES projects(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (installation_id, jira_project_key)
+);
+
 ALTER TABLE prs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pr_statuses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pr_reviewers ENABLE ROW LEVEL SECURITY;
@@ -119,6 +154,20 @@ CREATE POLICY rls_repos_by_company ON repos USING (
   project_id IN (SELECT id FROM projects WHERE company_id = current_company_id())
 );
 
+-- Same as ProjectPulse db/add-soft-delete.sql (work_items only here).
+CREATE OR REPLACE FUNCTION soft_delete_project_scoped(p_table TEXT, p_id UUID, p_deleted_by TEXT)
+RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $BODY$
+DECLARE affected INT;
+BEGIN
+  IF p_table NOT IN ('work_items') THEN RAISE EXCEPTION 'not soft-deletable: %', p_table; END IF;
+  EXECUTE format('UPDATE %I SET deleted_at = now(), deleted_by = $1
+                  WHERE id = $2 AND project_id = current_project_id() AND deleted_at IS NULL', p_table)
+    USING p_deleted_by, p_id;
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  RETURN affected > 0;
+END;
+$BODY$;
+
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pr_writer') THEN CREATE ROLE pr_writer LOGIN; END IF;
 END $$;
@@ -130,4 +179,7 @@ GRANT SELECT, INSERT, UPDATE ON prs TO pr_writer;
 GRANT SELECT ON pr_statuses TO pr_writer;
 GRANT SELECT, INSERT ON pr_reviewers TO pr_writer;
 GRANT SELECT, INSERT, UPDATE ON github_connections TO pr_writer;
-GRANT SELECT, INSERT ON work_items TO pr_writer;
+GRANT SELECT, INSERT, UPDATE ON work_items TO pr_writer;
+GRANT SELECT, INSERT, UPDATE ON jira_connections TO pr_writer;
+GRANT SELECT, UPDATE ON jira_link_codes TO pr_writer;
+GRANT SELECT ON jira_project_links TO pr_writer;

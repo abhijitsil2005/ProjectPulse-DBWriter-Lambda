@@ -32,8 +32,23 @@ GRANT SELECT ON projects TO pr_writer;
 GRANT SELECT, INSERT, UPDATE ON prs TO pr_writer;
 GRANT SELECT ON pr_statuses TO pr_writer;
 GRANT SELECT, INSERT ON pr_reviewers TO pr_writer;
--- Jira work items a PR names in its title or branch: found, or created as a
--- placeholder, then linked from prs.linked_work_item_id. No UPDATE or DELETE.
-GRANT SELECT, INSERT ON work_items TO pr_writer;
+-- Work items: Jira issues synced in (insert, update, soft delete by
+-- deleted_at), and placeholders for Jira keys a PR names. No DELETE.
+GRANT SELECT, INSERT, UPDATE ON work_items TO pr_writer;
 -- The sync service's connections (created by the ProjectPulse app).
 GRANT SELECT, INSERT, UPDATE ON github_connections TO pr_writer;
+
+-- Jira sync (ProjectPulse db/add-jira-sync.sql creates these tables; that
+-- script grants the same, so either order works). Skipped until they exist.
+DO $$
+BEGIN
+  IF to_regclass('public.jira_connections') IS NOT NULL THEN
+    -- Which company a Jira site belongs to; saved when a link code checks out.
+    GRANT SELECT, INSERT, UPDATE ON jira_connections TO pr_writer;
+    -- One-time link codes: checked and marked used. Never created here.
+    GRANT SELECT, UPDATE ON jira_link_codes TO pr_writer;
+    -- Which ProjectPulse project a Jira project feeds. Read only.
+    GRANT SELECT ON jira_project_links TO pr_writer;
+  END IF;
+END
+$$;
